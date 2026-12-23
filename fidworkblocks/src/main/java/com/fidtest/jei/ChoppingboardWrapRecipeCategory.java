@@ -23,7 +23,6 @@ import net.minecraft.world.item.crafting.Ingredient;
 import net.minecraft.world.item.crafting.RecipeHolder;
 import net.minecraft.world.level.block.Block;
 
-import java.util.Arrays;
 
 // 砧板「包裹/成型」的 JEI 分类。
 // 四种工序（mode）见 ChoppingboardWrapRecipes：
@@ -81,7 +80,7 @@ public class ChoppingboardWrapRecipeCategory implements IRecipeCategory<RecipeHo
 // 主料：皮 / 生馅饼 / 芦苇叶
         if (!ingredients.isEmpty()) {
             builder.addSlot(RecipeIngredientRole.INPUT, 11, 11)
-                    .addItemStacks(Arrays.asList(ingredients.get(0).getItems()));
+                    .addIngredients(ingredients.get(0));
         }
 
 // 第二格：月饼模具或糯米（包裹工序留空，悬停可看说明）

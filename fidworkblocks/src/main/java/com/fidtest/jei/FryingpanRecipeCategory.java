@@ -16,6 +16,7 @@ import mezz.jei.api.recipe.RecipeType;
 import mezz.jei.api.recipe.category.IRecipeCategory;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.core.NonNullList;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.item.ItemStack;
@@ -23,15 +24,18 @@ import net.minecraft.world.item.crafting.Ingredient;
 import net.minecraft.world.item.crafting.RecipeHolder;
 import net.minecraft.world.level.block.Block;
 
-import java.util.Arrays;
 
 public class FryingpanRecipeCategory implements IRecipeCategory<RecipeHolder<CookingRecipe>> {
+
+    private static final ResourceLocation COOKING_OIL_ID =
+            ResourceLocation.fromNamespaceAndPath("flavor_immersed_daily", "cookingoil");
 
     private final RecipeType<RecipeHolder<CookingRecipe>> recipeType;
     private final IDrawable background;
     private final IDrawable icon;
     private final IDrawableAnimated arrow;
     private final Component title;
+    private ItemStack cachedOilStack;
 
     public FryingpanRecipeCategory(IGuiHelper helper, Block iconBlock) {
         this.recipeType = ModJeiRecipeTypes.forAppliance(ApplianceType.FRYINGPAN);
@@ -77,14 +81,14 @@ public class FryingpanRecipeCategory implements IRecipeCategory<RecipeHolder<Coo
 
         if (!ingredients.isEmpty()) {
             builder.addSlot(RecipeIngredientRole.INPUT, 11, 12)
-                    .addItemStacks(Arrays.asList(ingredients.get(0).getItems()));
+                    .addIngredients(ingredients.get(0));
         }
 
-        ItemStack oilStack = new ItemStack(
-                net.minecraft.core.registries.BuiltInRegistries.ITEM.get(
-                        ResourceLocation.fromNamespaceAndPath("flavor_immersed_daily", "cookingoil")));
+        if (cachedOilStack == null) {
+            cachedOilStack = new ItemStack(BuiltInRegistries.ITEM.get(COOKING_OIL_ID));
+        }
         builder.addSlot(RecipeIngredientRole.INPUT, 11, 32)
-                .addItemStack(oilStack);
+                .addItemStack(cachedOilStack);
 
         builder.addSlot(RecipeIngredientRole.OUTPUT, 81, 20)
                 .addItemStack(recipe.getResult());

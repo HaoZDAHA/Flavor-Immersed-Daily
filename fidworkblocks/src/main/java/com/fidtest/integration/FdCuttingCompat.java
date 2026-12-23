@@ -15,6 +15,7 @@ import org.jetbrains.annotations.Nullable;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.ConcurrentHashMap;
 
 // 农夫乐事砧板（切割）配方兼容工具。
 // 农夫乐事及其附属模组通过 farmersdelight:cutting 配方类型注册砧板配方，
@@ -25,11 +26,67 @@ public final class FdCuttingCompat {
 // 一条切割配方：输入 + 刀具 + 原始配方（产物需按需读取）。
     public record Cutting(ResourceLocation id, Ingredient input, Ingredient tool, Recipe<?> recipe) {}
 
-    private static boolean checked = false;
+    private record CachedMethods(@Nullable Method getTool,
+                                 @Nullable Method getResults,
+                                 @Nullable Method rollResults) {}
+
+    private static final ConcurrentHashMap<Class<?>, CachedMethods> METHOD_CACHE = new ConcurrentHashMap<>();
+
+    private static volatile boolean checked = false;
     @Nullable
-    private static RecipeType<?> cuttingType = null;
+    private static volatile RecipeType<?> cuttingType = null;
 
     private FdCuttingCompat() {}
+
+    private static CachedMethods getCachedMethods(Class<?> clazz) {
+        return METHOD_CACHE.computeIfAbsent(clazz, c -> new CachedMethods(
+                findNoArgMethod(c, "getTool"),
+                findNoArgMethod(c, "getResults"),
+                findRollResultsMethod(c)
+        ));
+    }
+
+    @Nullable
+    private static Method findNoArgMethod(Class<?> clazz, String name) {
+        try {
+            return clazz.getMethod(name);
+        } catch (NoSuchMethodException | SecurityException ignored) {
+            return null;
+        }
+    }
+
+    @Nullable
+    private static Method findRollResultsMethod(Class<?> clazz) {
+        try {
+            Method fallback = null;
+            for (Method method : clazz.getMethods()) {
+                if (!method.getName().equals("rollResults") || method.getParameterCount() != 3) continue;
+                Class<?>[] params = method.getParameterTypes();
+                if (params[0].isAssignableFrom(RandomSource.class) && params[1] == int.class) {
+                    return method;
+                }
+                if (fallback == null) {
+                    fallback = method;
+                }
+            }
+            return fallback;
+        } catch (SecurityException ignored) {
+            return null;
+        }
+    }
+
+    @Nullable
+    private static Ingredient readTool(Recipe<?> recipe) {
+        Method toolMethod = getCachedMethods(recipe.getClass()).getTool();
+        if (toolMethod == null) return null;
+        try {
+            Object tool = toolMethod.invoke(recipe);
+            if (tool instanceof Ingredient ingredient) {
+                return ingredient;
+            }
+        } catch (Exception ignored) {}
+        return null;
+    }
 
 // 农夫乐事的砧板配方类型 farmersdelight:cutting；未安装返回 null。
     @Nullable
@@ -61,24 +118,36 @@ public final class FdCuttingCompat {
                     List<Ingredient> ingredients = recipe.getIngredients();
                     if (ingredients.isEmpty()) continue;
 // 刀具：CuttingBoardRecipe#getTool() 返回单一 Ingredient（JSON 里的列表会被合并）
-                    Method toolMethod = recipe.getClass().getMethod("getTool");
-                    Object tool = toolMethod.invoke(recipe);
-                    if (!(tool instanceof Ingredient ingredient)) continue;
-                    result.add(new Cutting(holder.id(), ingredients.get(0), ingredient, recipe));
+                    Ingredient toolIngredient = readTool(recipe);
+                    if (toolIngredient == null) continue;
+                    result.add(new Cutting(holder.id(), ingredients.get(0), toolIngredient, recipe));
                 } catch (Exception ignored) {}
             }
         } catch (Exception ignored) {}
         return result;
     }
 
-// 找出输入与刀具都匹配的切割配方，供砧板运行时使用。
+// 找出输入与刀具都匹配的切割配方，供砧板运行时使用（直接遍历并短路，避免构建全量中间列表）。
     @Nullable
     public static Cutting findMatch(RecipeManager recipeManager, ItemStack input, ItemStack tool) {
-        for (Cutting cutting : all(recipeManager)) {
-            if (cutting.input().test(input) && cutting.tool().test(tool)) {
-                return cutting;
+        RecipeType<?> type = getCuttingType();
+        if (type == null || recipeManager == null) return null;
+        try {
+            @SuppressWarnings("unchecked")
+            List<RecipeHolder<?>> holders = recipeManager.getAllRecipesFor((RecipeType) type);
+            for (RecipeHolder<?> holder : holders) {
+                try {
+                    Recipe<?> recipe = holder.value();
+                    List<Ingredient> ingredients = recipe.getIngredients();
+                    if (ingredients.isEmpty()) continue;
+                    Ingredient firstInput = ingredients.get(0);
+                    if (!firstInput.test(input)) continue;
+                    Ingredient toolIngredient = readTool(recipe);
+                    if (toolIngredient == null || !toolIngredient.test(tool)) continue;
+                    return new Cutting(holder.id(), firstInput, toolIngredient, recipe);
+                } catch (Exception ignored) {}
             }
-        }
+        } catch (Exception ignored) {}
         return null;
     }
 
@@ -99,14 +168,16 @@ public final class FdCuttingCompat {
 // 全部产物（不做概率判定），用于 JEI/EMI 展示。
     public static List<ItemStack> readResults(Recipe<?> recipe,
                                              @Nullable net.minecraft.core.HolderLookup.Provider registries) {
-        try {
-            Method method = recipe.getClass().getMethod("getResults");
-            Object value = method.invoke(recipe);
-            if (value instanceof List<?> list) {
-                List<ItemStack> out = collect(list);
-                if (!out.isEmpty()) return out;
-            }
-        } catch (Exception ignored) {}
+        Method method = getCachedMethods(recipe.getClass()).getResults();
+        if (method != null) {
+            try {
+                Object value = method.invoke(recipe);
+                if (value instanceof List<?> list) {
+                    List<ItemStack> out = collect(list);
+                    if (!out.isEmpty()) return out;
+                }
+            } catch (Exception ignored) {}
+        }
         if (registries == null) return List.of();
         ItemStack single = recipe.getResultItem(registries);
         return single.isEmpty() ? List.of() : List.of(single);
@@ -115,16 +186,15 @@ public final class FdCuttingCompat {
 // 按概率取产物（调用农夫乐事自己的 rollResults，行为与其砧板完全一致），
 // 供本模组砧板实际掉落使用；失败时返回空表。
     public static List<ItemStack> rollResults(Recipe<?> recipe, RandomSource random) {
-        for (Method method : recipe.getClass().getMethods()) {
-            if (!method.getName().equals("rollResults") || method.getParameterCount() != 3) continue;
-            try {
+        Method method = getCachedMethods(recipe.getClass()).rollResults();
+        if (method == null) return List.of();
+        try {
 // 第三参数为 RecipeWrapper，农夫乐事实现中并未使用，传 null 即可
-                Object value = method.invoke(recipe, new Object[]{random, 0, null});
-                if (value instanceof List<?> list) {
-                    return collect(list);
-                }
-            } catch (Exception ignored) {}
-        }
+            Object value = method.invoke(recipe, new Object[]{random, 0, null});
+            if (value instanceof List<?> list) {
+                return collect(list);
+            }
+        } catch (Exception ignored) {}
         return List.of();
     }
 

@@ -31,6 +31,7 @@ import net.neoforged.neoforge.server.ServerLifecycleHooks;
 
 import java.util.ArrayList;
 import java.util.EnumMap;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -191,13 +192,25 @@ public final class FidworkEmiPlugin implements EmiPlugin {
         List<RecipeHolder<CookingRecipe>> all =
                 recipeManager.getAllRecipesFor(ModRecipeTypes.COOKING.get());
 
+        Map<String, List<RecipeHolder<CookingRecipe>>> byAppliance = new HashMap<>();
+        List<RecipeHolder<CookingRecipe>> wildcard = new ArrayList<>();
+        for (RecipeHolder<CookingRecipe> holder : all) {
+            String a = holder.value().getAppliance();
+            if (a.isEmpty()) {
+                wildcard.add(holder);
+            } else {
+                byAppliance.computeIfAbsent(a, k -> new ArrayList<>()).add(holder);
+            }
+        }
+
 // 各机器（砧板与变温烤箱单独处理）
         for (Map.Entry<ApplianceType, EmiRecipeCategory> entry : APPLIANCE_CATEGORIES.entrySet()) {
             ApplianceType appliance = entry.getKey();
             EmiRecipeCategory category = entry.getValue();
-            for (RecipeHolder<CookingRecipe> holder : all) {
-                String a = holder.value().getAppliance();
-                if (!a.isEmpty() && !a.equals(appliance.getName())) continue;
+            for (RecipeHolder<CookingRecipe> holder : wildcard) {
+                registry.addRecipe(applianceRecipe(category, holder.id(), appliance, holder.value()));
+            }
+            for (RecipeHolder<CookingRecipe> holder : byAppliance.getOrDefault(appliance.getName(), List.of())) {
                 registry.addRecipe(applianceRecipe(category, holder.id(), appliance, holder.value()));
             }
 // 锅：追加农夫乐事烹饪锅配方
@@ -206,25 +219,9 @@ public final class FidworkEmiPlugin implements EmiPlugin {
             }
         }
 
-// 变温烤箱：烘干模式（mode 为空或 dry）
-        for (RecipeHolder<CookingRecipe> holder : all) {
-            CookingRecipe recipe = holder.value();
-            String a = recipe.getAppliance();
-            if (!a.isEmpty() && !a.equals(ApplianceType.DRYER.getName())) continue;
-            String mode = recipe.getMode();
-            if (mode.isEmpty() || "dry".equals(mode)) {
-                registry.addRecipe(applianceRecipe(DRYER_DRY, holder.id(), ApplianceType.DRYER, recipe));
-            }
-        }
-// 变温烤箱：烤箱模式（mode=oven）
-        for (RecipeHolder<CookingRecipe> holder : all) {
-            CookingRecipe recipe = holder.value();
-            String a = recipe.getAppliance();
-            if (!a.isEmpty() && !a.equals(ApplianceType.DRYER.getName())) continue;
-            if ("oven".equals(recipe.getMode())) {
-                registry.addRecipe(applianceRecipe(DRYER_OVEN, holder.id(), ApplianceType.DRYER, recipe));
-            }
-        }
+// 变温烤箱：烘干模式（mode 为空或 dry）与烤箱模式（mode=oven）
+        addDryerRecipes(registry, wildcard);
+        addDryerRecipes(registry, byAppliance.getOrDefault(ApplianceType.DRYER.getName(), List.of()));
 // 营火配方 → 烤箱模式
         if (registries != null) {
             for (RecipeHolder<CampfireCookingRecipe> holder
@@ -235,6 +232,18 @@ public final class FidworkEmiPlugin implements EmiPlugin {
                 registry.addRecipe(new FIDApplianceEmiRecipe(DRYER_OVEN, id, ApplianceType.DRYER,
                         recipe.getIngredients(), List.of(recipe.getResultItem(registries)),
                         ItemStack.EMPTY, recipe.getCookingTime(), recipe.getExperience()));
+            }
+        }
+    }
+
+    private static void addDryerRecipes(EmiRegistry registry, List<RecipeHolder<CookingRecipe>> holders) {
+        for (RecipeHolder<CookingRecipe> holder : holders) {
+            CookingRecipe recipe = holder.value();
+            String mode = recipe.getMode();
+            if (mode.isEmpty() || "dry".equals(mode)) {
+                registry.addRecipe(applianceRecipe(DRYER_DRY, holder.id(), ApplianceType.DRYER, recipe));
+            } else if ("oven".equals(mode)) {
+                registry.addRecipe(applianceRecipe(DRYER_OVEN, holder.id(), ApplianceType.DRYER, recipe));
             }
         }
     }

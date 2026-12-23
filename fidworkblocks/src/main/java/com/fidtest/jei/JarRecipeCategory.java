@@ -21,7 +21,6 @@ import net.minecraft.world.item.crafting.Ingredient;
 import net.minecraft.world.item.crafting.RecipeHolder;
 import net.minecraft.world.level.block.Block;
 
-import java.util.Arrays;
 
 public class JarRecipeCategory implements IRecipeCategory<RecipeHolder<CookingRecipe>> {
 
@@ -77,7 +76,7 @@ public class JarRecipeCategory implements IRecipeCategory<RecipeHolder<CookingRe
         for (int i = 0; i < 4; i++) {
             if (i < ingredients.size()) {
                 builder.addSlot(RecipeIngredientRole.INPUT, 5 + i * 18, 12)
-                        .addItemStacks(Arrays.asList(ingredients.get(i).getItems()));
+                        .addIngredients(ingredients.get(i));
             }
         }
 

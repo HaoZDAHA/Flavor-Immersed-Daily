@@ -27,6 +27,7 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.crafting.CampfireCookingRecipe;
 import net.minecraft.world.item.crafting.Ingredient;
 import net.minecraft.world.item.crafting.RecipeHolder;
+import net.minecraft.world.item.crafting.RecipeManager;
 import net.minecraft.world.item.crafting.RecipeType;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Blocks;
@@ -49,6 +50,16 @@ public abstract class AbstractCookingBlockEntity extends BlockEntity implements 
     private int heatLevel;
 // 烘干机模式：0=烘干，1=烤箱；其他设备始终为 0
     private int dryerMode;
+
+// 配方匹配缓存：仅在输入快照、模式或 RecipeManager 变化时重扫配方表
+    @Nullable
+    private RecipeHolder<CookingRecipe> cachedRecipe;
+    private boolean recipeCacheValid = false;
+    private int cachedDryerMode = -1;
+    @Nullable
+    private RecipeManager cachedRecipeManager = null;
+    @Nullable
+    private ItemStack[] cachedInputs = null;
 
     protected final ContainerData dataAccess = new ContainerData() {
         @Override public int get(int i) { return switch (i) { case 0 -> cookingProgress; case 1 -> cookingTotalTime; case 2 -> heatLevel; case 3 -> dryerMode; default -> 0; }; }
@@ -75,7 +86,52 @@ public abstract class AbstractCookingBlockEntity extends BlockEntity implements 
         this.dryerMode = mode;
         this.cookingProgress = 0;
         this.cookingTotalTime = 0;
+        invalidateRecipeCache();
         setChanged();
+    }
+
+    protected void invalidateRecipeCache() {
+        recipeCacheValid = false;
+        cachedRecipe = null;
+        cachedDryerMode = -1;
+        cachedRecipeManager = null;
+        cachedInputs = null;
+    }
+
+    protected static boolean stacksMatch(ItemStack a, ItemStack b) {
+        if (a.isEmpty() && b.isEmpty()) return true;
+        if (a.isEmpty() || b.isEmpty()) return false;
+        return a.getCount() == b.getCount() && ItemStack.isSameItemSameComponents(a, b);
+    }
+
+    private boolean isRecipeCacheMatching(RecipeManager recipeManager, int inputSlots) {
+        if (!recipeCacheValid || cachedRecipeManager != recipeManager || cachedDryerMode != dryerMode) {
+            return false;
+        }
+        if (cachedInputs == null || cachedInputs.length != inputSlots) {
+            return false;
+        }
+        for (int i = 0; i < inputSlots; i++) {
+            if (!stacksMatch(cachedInputs[i], items.get(i))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private void storeRecipeCache(RecipeManager recipeManager, int inputSlots,
+                                  @Nullable RecipeHolder<CookingRecipe> recipe) {
+        if (cachedInputs == null || cachedInputs.length != inputSlots) {
+            cachedInputs = new ItemStack[inputSlots];
+        }
+        for (int i = 0; i < inputSlots; i++) {
+            ItemStack s = items.get(i);
+            cachedInputs[i] = s.isEmpty() ? ItemStack.EMPTY : s.copy();
+        }
+        cachedRecipe = recipe;
+        cachedDryerMode = dryerMode;
+        cachedRecipeManager = recipeManager;
+        recipeCacheValid = true;
     }
 
     protected NonNullList<ItemStack> getItems() { return items; }
@@ -139,12 +195,21 @@ public abstract class AbstractCookingBlockEntity extends BlockEntity implements 
     @Nullable
     protected RecipeHolder<CookingRecipe> findMatchingRecipe() {
         if (level == null || level.isClientSide) return null;
-        List<ItemStack> inputItems = new ArrayList<>();
-        for (int i = 0; i < applianceType.getInputSlots(); i++) inputItems.add(items.get(i));
-        CookingRecipeInput input = new CookingRecipeInput(inputItems);
-        if (input.isEmpty()) return null;
+        int inputSlots = applianceType.getInputSlots();
+        RecipeManager recipeManager = ((ServerLevel) level).getRecipeManager();
+        if (isRecipeCacheMatching(recipeManager, inputSlots)) {
+            return cachedRecipe;
+        }
 
-        RecipeHolder<CookingRecipe> own = ((ServerLevel) level).getRecipeManager()
+        List<ItemStack> inputItems = new ArrayList<>(inputSlots);
+        for (int i = 0; i < inputSlots; i++) inputItems.add(items.get(i));
+        CookingRecipeInput input = new CookingRecipeInput(inputItems);
+        if (input.isEmpty()) {
+            storeRecipeCache(recipeManager, inputSlots, null);
+            return null;
+        }
+
+        RecipeHolder<CookingRecipe> own = recipeManager
                 .getAllRecipesFor(ModRecipeTypes.COOKING.get())
                 .stream()
                 .filter(h -> {
@@ -161,13 +226,18 @@ public abstract class AbstractCookingBlockEntity extends BlockEntity implements 
                 .filter(h -> h.value().matches(input, level))
                 .findFirst()
                 .orElse(null);
-        if (own != null) return own;
+        if (own != null) {
+            storeRecipeCache(recipeManager, inputSlots, own);
+            return own;
+        }
 
 // 烘干机烤箱模式：兼容所有营火（campfire）配方
+        RecipeHolder<CookingRecipe> result = null;
         if (applianceType == ApplianceType.DRYER && dryerMode == 1) {
-            return findCampfireRecipe(input);
+            result = findCampfireRecipe(input);
         }
-        return null;
+        storeRecipeCache(recipeManager, inputSlots, result);
+        return result;
     }
 
 // 在营火配方中查找匹配的配方，包装成烘干机烤箱模式配方
@@ -236,6 +306,7 @@ public abstract class AbstractCookingBlockEntity extends BlockEntity implements 
         if (recipe.getExperience() > 0 && level != null && !level.isClientSide) {
             ExperienceOrb.award((ServerLevel) level, getBlockPos().getCenter(), (int) recipe.getExperience());
         }
+        invalidateRecipeCache();
     }
 
 // WorldlyContainer
@@ -295,6 +366,12 @@ public abstract class AbstractCookingBlockEntity extends BlockEntity implements 
     }
 
     @Override
+    public void setChanged() {
+        invalidateRecipeCache();
+        super.setChanged();
+    }
+
+    @Override
     protected void loadAdditional(CompoundTag tag, HolderLookup.Provider reg) {
         super.loadAdditional(tag, reg);
         cookingProgress = tag.getInt("CookingProgress");
@@ -303,6 +380,7 @@ public abstract class AbstractCookingBlockEntity extends BlockEntity implements 
             dryerMode = tag.getInt("DryerMode");
         }
         ContainerHelper.loadAllItems(tag, items, reg);
+        invalidateRecipeCache();
     }
 
 // 网络同步

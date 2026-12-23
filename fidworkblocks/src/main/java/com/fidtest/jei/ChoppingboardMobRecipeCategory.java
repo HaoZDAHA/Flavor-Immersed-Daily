@@ -80,10 +80,12 @@ public class ChoppingboardMobRecipeCategory implements IRecipeCategory<Choppingb
         builder.addSlot(RecipeIngredientRole.INPUT, 3, 20)
                 .addItemStack(new ItemStack(recipe.input()));
 
-// 催化剂：刀具（物品或标签展开的多个候选）
-        List<ItemStack> tools = toolStacks(recipe);
-        if (!tools.isEmpty()) {
-            builder.addSlot(RecipeIngredientRole.CATALYST, 28, 5).addItemStacks(tools);
+// 催化剂：刀具（物品或标签）
+        Item toolItem = recipe.toolItem();
+        if (toolItem != null) {
+            builder.addSlot(RecipeIngredientRole.CATALYST, 28, 5).addItemStack(new ItemStack(toolItem));
+        } else if (recipe.toolTag() != null) {
+            builder.addSlot(RecipeIngredientRole.CATALYST, 28, 5).addIngredients(Ingredient.of(recipe.toolTag()));
         } else {
             builder.addSlot(RecipeIngredientRole.CATALYST, 28, 5);
         }
@@ -115,20 +117,6 @@ public class ChoppingboardMobRecipeCategory implements IRecipeCategory<Choppingb
     public void getTooltip(ITooltipBuilder tooltip, ChoppingboardMobDefinition recipe,
                            IRecipeSlotsView slotsView, double mouseX, double mouseY) {
         tooltip.add(Component.translatable("jei.fidworkblock.choppingboard_mob.note.hits", recipe.stageCount()));
-    }
-
-// 刀具候选：具体物品 → 单个；标签 → 展开所有成员；都解析失败 → 空。
-    private static List<ItemStack> toolStacks(ChoppingboardMobDefinition recipe) {
-        List<ItemStack> stacks = new ArrayList<>();
-        Item toolItem = recipe.toolItem();
-        if (toolItem != null) {
-            stacks.add(new ItemStack(toolItem));
-        } else if (recipe.toolTag() != null) {
-            for (ItemStack stack : Ingredient.of(recipe.toolTag()).getItems()) {
-                stacks.add(stack);
-            }
-        }
-        return stacks;
     }
 
     private static String toolLabel(ChoppingboardMobDefinition recipe) {
