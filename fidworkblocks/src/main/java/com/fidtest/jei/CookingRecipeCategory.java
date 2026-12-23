@@ -23,7 +23,6 @@ import net.minecraft.world.item.crafting.Ingredient;
 import net.minecraft.world.item.crafting.RecipeHolder;
 import net.minecraft.world.level.block.Block;
 
-import java.util.Arrays;
 
 public class CookingRecipeCategory implements IRecipeCategory<RecipeHolder<CookingRecipe>> {
 
@@ -101,7 +100,7 @@ public class CookingRecipeCategory implements IRecipeCategory<RecipeHolder<Cooki
             int x = INPUT_START[count][0] + col * 18;
             int y = INPUT_START[count][1] + row * 18;
             builder.addSlot(RecipeIngredientRole.INPUT, x + 1, y + 1)
-                    .addItemStacks(Arrays.asList(ingredients.get(i).getItems()));
+                    .addIngredients(ingredients.get(i));
         }
 
 // dryer 输出槽特殊位置

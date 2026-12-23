@@ -5,13 +5,13 @@ import com.fidtest.block.entity.ChoppingboardBlockEntity;
 import com.fidtest.choppingboard.ChoppingboardMobDefinition;
 import com.fidtest.choppingboard.ChoppingboardMobRegistry;
 import com.fidtest.choppingboard.ChoppingboardWrapRecipes;
-import com.fidtest.integration.FdCuttingCompat;
 import com.fidtest.recipe.ApplianceType;
 import com.fidtest.recipe.CookingRecipe;
 import com.fidtest.recipe.ModRecipeTypes;
 import com.fidtest.registration.ModBlocks;
 import mezz.jei.api.IModPlugin;
 import mezz.jei.api.JeiPlugin;
+import mezz.jei.api.constants.RecipeTypes;
 import mezz.jei.api.helpers.IGuiHelper;
 import mezz.jei.api.recipe.RecipeType;
 import mezz.jei.api.registration.IGuiHandlerRegistration;
@@ -23,22 +23,19 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.MinecraftServer;
-import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.item.crafting.CampfireCookingRecipe;
 import net.minecraft.world.item.crafting.Ingredient;
-import net.minecraft.world.item.crafting.Recipe;
 import net.minecraft.world.item.crafting.RecipeHolder;
 import net.minecraft.world.item.crafting.RecipeManager;
 import net.minecraft.world.level.block.Block;
 import net.neoforged.neoforge.server.ServerLifecycleHooks;
 
-import java.lang.reflect.Method;
 import java.util.ArrayList;
-import java.util.HashSet;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
+import java.util.stream.Stream;
 
 @JeiPlugin
 public class JEIPlugin implements IModPlugin {
@@ -55,7 +52,7 @@ public class JEIPlugin implements IModPlugin {
         for (ApplianceType app : ApplianceType.values()) {
             if (app == ApplianceType.CHOPPINGBOARD) {
                 reg.addRecipeCategories(new ChoppingboardRecipeCategory(
-                        helper, getIconBlock(app), choppingboardKnifeStacks()));
+                        helper, getIconBlock(app), choppingboardKnifeIngredient()));
                 reg.addRecipeCategories(new ChoppingboardWrapRecipeCategory(helper, getIconBlock(app)));
                 reg.addRecipeCategories(new ChoppingboardMobRecipeCategory(helper, getIconBlock(app)));
             } else if (app == ApplianceType.MORTAR) {
@@ -78,63 +75,57 @@ public class JEIPlugin implements IModPlugin {
         }
     }
 
-    @SuppressWarnings("unchecked")
     @Override
     public void registerRecipes(IRecipeRegistration reg) {
-        RecipeManager recipeManager = Minecraft.getInstance().level.getRecipeManager();
+        var level = Minecraft.getInstance().level;
+        if (level == null) return;
+        RecipeManager recipeManager = level.getRecipeManager();
         List<RecipeHolder<CookingRecipe>> allRecipes =
                 recipeManager.getAllRecipesFor(ModRecipeTypes.COOKING.get());
 
+        Map<String, List<RecipeHolder<CookingRecipe>>> byAppliance = new HashMap<>();
+        List<RecipeHolder<CookingRecipe>> wildcardRecipes = new ArrayList<>();
+        for (RecipeHolder<CookingRecipe> holder : allRecipes) {
+            String a = holder.value().getAppliance();
+            if (a.isEmpty()) {
+                wildcardRecipes.add(holder);
+            } else {
+                byAppliance.computeIfAbsent(a, k -> new ArrayList<>()).add(holder);
+            }
+        }
+
         for (ApplianceType app : ApplianceType.values()) {
+            List<RecipeHolder<CookingRecipe>> specific =
+                    byAppliance.getOrDefault(app.getName(), List.of());
+
             if (app == ApplianceType.DRYER) {
-// 烘干模式：mode 为空或 dry
-                RecipeType<RecipeHolder<CookingRecipe>> dryType = ModJeiRecipeTypes.forDryerMode("dry");
-                List<RecipeHolder<CookingRecipe>> dryRecipes = new ArrayList<>(allRecipes.stream()
-                        .filter(h -> {
-                            String a = h.value().getAppliance();
-                            if (!a.isEmpty() && !a.equals(app.getName())) return false;
-                            String m = h.value().getMode();
-                            return m.isEmpty() || "dry".equals(m);
-                        })
-                        .toList());
+// 烘干模式：mode 为空或 dry；烤箱模式：mode 为 oven（营火配方改为注册催化剂）
+                List<RecipeHolder<CookingRecipe>> dryRecipes = new ArrayList<>();
+                List<RecipeHolder<CookingRecipe>> ovenRecipes = new ArrayList<>();
+                partitionDryerRecipes(wildcardRecipes, dryRecipes, ovenRecipes);
+                partitionDryerRecipes(specific, dryRecipes, ovenRecipes);
                 if (!dryRecipes.isEmpty()) {
-                    reg.addRecipes(dryType, dryRecipes);
+                    reg.addRecipes(ModJeiRecipeTypes.forDryerMode("dry"), dryRecipes);
                 }
-// 烤箱模式：mode 为 oven + 所有营火配方
-                RecipeType<RecipeHolder<CookingRecipe>> ovenType = ModJeiRecipeTypes.forDryerMode("oven");
-                List<RecipeHolder<CookingRecipe>> ovenRecipes = new ArrayList<>(allRecipes.stream()
-                        .filter(h -> {
-                            String a = h.value().getAppliance();
-                            if (!a.isEmpty() && !a.equals(app.getName())) return false;
-                            return "oven".equals(h.value().getMode());
-                        })
-                        .toList());
-                ovenRecipes.addAll(collectCampfireRecipes(recipeManager));
                 if (!ovenRecipes.isEmpty()) {
-                    reg.addRecipes(ovenType, ovenRecipes);
+                    reg.addRecipes(ModJeiRecipeTypes.forDryerMode("oven"), ovenRecipes);
                 }
                 continue;
             }
 
-            RecipeType<RecipeHolder<CookingRecipe>> type = ModJeiRecipeTypes.forAppliance(app);
-            List<RecipeHolder<CookingRecipe>> filtered = new ArrayList<>(allRecipes.stream()
-                    .filter(h -> {
-                        String a = h.value().getAppliance();
-                        return a.isEmpty() || a.equals(app.getName());
-                    })
-                    .toList());
-
-            if (app == ApplianceType.POT) {
-                filtered.addAll(collectFdRecipes(recipeManager, "farmersdelight", "cooking"));
-            }
-
-// 砧板：接入农夫乐事（含附属）的切割配方；与本模组配方重叠时优先本模组
-            if (app == ApplianceType.CHOPPINGBOARD) {
-                filtered.addAll(collectFdCuttingRecipes(recipeManager, filtered));
+            List<RecipeHolder<CookingRecipe>> filtered;
+            if (wildcardRecipes.isEmpty()) {
+                filtered = specific;
+            } else if (specific.isEmpty()) {
+                filtered = wildcardRecipes;
+            } else {
+                filtered = new ArrayList<>(wildcardRecipes.size() + specific.size());
+                filtered.addAll(wildcardRecipes);
+                filtered.addAll(specific);
             }
 
             if (!filtered.isEmpty()) {
-                reg.addRecipes(type, filtered);
+                reg.addRecipes(ModJeiRecipeTypes.forAppliance(app), filtered);
             }
         }
 
@@ -175,142 +166,29 @@ public class JEIPlugin implements IModPlugin {
         return result;
     }
 
-    @SuppressWarnings("unchecked")
-    private List<RecipeHolder<CookingRecipe>> collectFdRecipes(RecipeManager recipeManager, String namespace, String path) {
-        List<RecipeHolder<CookingRecipe>> result = new ArrayList<>();
-        try {
-            ResourceLocation fdId = ResourceLocation.fromNamespaceAndPath(namespace, path);
-            var fdType = BuiltInRegistries.RECIPE_TYPE.get(fdId);
-            if (fdType == null) return result;
-
-            List<RecipeHolder<?>> fdRecipes = recipeManager.getAllRecipesFor((net.minecraft.world.item.crafting.RecipeType) fdType);
-            var registryAccess = Minecraft.getInstance().level.registryAccess();
-
-            for (RecipeHolder<?> holder : fdRecipes) {
-                try {
-                    Recipe<?> recipe = holder.value();
-                    ItemStack fdResult = recipe.getResultItem(registryAccess);
-                    ItemStack fdContainer = getFdOutputContainer(recipe);
-                    int cookTime = 200;
-                    float exp = 0;
-                    try {
-                        Method m = recipe.getClass().getMethod("getCookTime");
-                        cookTime = (int) m.invoke(recipe);
-                    } catch (Exception ignored) {}
-                    try {
-                        Method m = recipe.getClass().getMethod("getExperience");
-                        exp = (float) m.invoke(recipe);
-                    } catch (Exception ignored) {}
-
-                    CookingRecipe wrapped = new CookingRecipe(
-                            "pot", recipe.getIngredients(), fdResult,
-                            fdContainer.isEmpty() ? Optional.empty() : Optional.of(fdContainer),
-                            cookTime, exp, 1);
-                    ResourceLocation wrappedId = ResourceLocation.fromNamespaceAndPath(
-                            ExampleMod.MODID, "fd_compat/" + holder.id().getPath());
-                    result.add(new RecipeHolder<>(wrappedId, wrapped));
-                } catch (Exception ignored) {}
-            }
-        } catch (Exception ignored) {}
-        return result;
-    }
-
-// 收集农夫乐事（含附属模组）砧板切割配方并包装成本模组的展示配方。
-// 只保留刀具配方（排除斧头去皮、锄头翻土等）；若某输入的切割配方本模组砧板
-// 已有覆盖（即 ownRecipes 里已有该输入的配方），则跳过，保证本模组配方优先。
-    private List<RecipeHolder<CookingRecipe>> collectFdCuttingRecipes(
-            RecipeManager recipeManager, List<RecipeHolder<CookingRecipe>> ownRecipes) {
-        List<RecipeHolder<CookingRecipe>> result = new ArrayList<>();
-        var registryAccess = Minecraft.getInstance().level.registryAccess();
-
-// 本模组砧板已覆盖的输入物品：重叠时优先本模组配方
-        Set<Item> coveredInputs = new HashSet<>();
-        for (RecipeHolder<CookingRecipe> holder : ownRecipes) {
-            for (Ingredient ingredient : holder.value().getIngredients()) {
-                for (ItemStack stack : ingredient.getItems()) {
-                    coveredInputs.add(stack.getItem());
-                }
+    private static void partitionDryerRecipes(
+            List<RecipeHolder<CookingRecipe>> source,
+            List<RecipeHolder<CookingRecipe>> dryRecipes,
+            List<RecipeHolder<CookingRecipe>> ovenRecipes) {
+        for (RecipeHolder<CookingRecipe> holder : source) {
+            String m = holder.value().getMode();
+            if (m.isEmpty() || "dry".equals(m)) {
+                dryRecipes.add(holder);
+            } else if ("oven".equals(m)) {
+                ovenRecipes.add(holder);
             }
         }
-
-        for (FdCuttingCompat.Cutting cutting : FdCuttingCompat.all(recipeManager)) {
-            if (!FdCuttingCompat.usesKnife(cutting)) continue;
-
-            boolean overlap = false;
-            for (ItemStack stack : cutting.input().getItems()) {
-                if (coveredInputs.contains(stack.getItem())) {
-                    overlap = true;
-                    break;
-                }
-            }
-            if (overlap) continue;
-
-            List<ItemStack> results = FdCuttingCompat.readResults(cutting.recipe(), registryAccess);
-            if (results.isEmpty()) continue;
-
-            CookingRecipe wrapped = new CookingRecipe(
-                    "choppingboard", List.of(cutting.input()), results.get(0),
-                    Optional.empty(), 0, 0, 0);
-            wrapped.setExtraResults(results);
-            ResourceLocation wrappedId = ResourceLocation.fromNamespaceAndPath(
-                    ExampleMod.MODID, "fd_cutting/" + cutting.id().getPath());
-            result.add(new RecipeHolder<>(wrappedId, wrapped));
-        }
-        return result;
     }
 
-// 砧板刀具展示：本模组菜刀 + 农夫乐事刀具标签内的全部刀具（含附属模组）。
-    private static List<ItemStack> choppingboardKnifeStacks() {
-        List<ItemStack> stacks = new ArrayList<>();
+// 砧板刀具展示：本模组菜刀 + 农夫乐事刀具标签（延迟解析，不在注册阶段展开标签）
+    private static Ingredient choppingboardKnifeIngredient() {
         ItemStack kitchenKnife = new ItemStack(BuiltInRegistries.ITEM.get(
                 ResourceLocation.fromNamespaceAndPath("flavor_immersed_daily", "kitchenknife")));
+        Ingredient.TagValue fdKnives = new Ingredient.TagValue(ChoppingboardBlockEntity.FD_KNIFE_TAG);
         if (!kitchenKnife.isEmpty()) {
-            stacks.add(kitchenKnife);
+            return Ingredient.fromValues(Stream.of(new Ingredient.ItemValue(kitchenKnife), fdKnives));
         }
-        BuiltInRegistries.ITEM.getTag(ChoppingboardBlockEntity.FD_KNIFE_TAG).ifPresent(holders -> {
-            for (var holder : holders) {
-                ItemStack stack = new ItemStack(holder.value());
-                if (stacks.stream().noneMatch(existing -> existing.is(stack.getItem()))) {
-                    stacks.add(stack);
-                }
-            }
-        });
-        return stacks;
-    }
-
-// 收集所有营火配方，包装成烘干机烤箱模式配方（供 JEI 显示）
-    private List<RecipeHolder<CookingRecipe>> collectCampfireRecipes(RecipeManager recipeManager) {
-        List<RecipeHolder<CookingRecipe>> result = new ArrayList<>();
-        var registryAccess = Minecraft.getInstance().level.registryAccess();
-        try {
-            List<RecipeHolder<CampfireCookingRecipe>> campfireRecipes =
-                    recipeManager.getAllRecipesFor(net.minecraft.world.item.crafting.RecipeType.CAMPFIRE_COOKING);
-            for (RecipeHolder<CampfireCookingRecipe> holder : campfireRecipes) {
-                CampfireCookingRecipe recipe = holder.value();
-                CookingRecipe wrapped = new CookingRecipe(
-                        "dryer",
-                        recipe.getIngredients(),
-                        recipe.getResultItem(registryAccess),
-                        java.util.Optional.empty(),
-                        recipe.getCookingTime(),
-                        recipe.getExperience(),
-                        0,
-                        "oven");
-                ResourceLocation wrappedId = ResourceLocation.fromNamespaceAndPath(
-                        ExampleMod.MODID, "campfire_compat/" + holder.id().getPath());
-                result.add(new RecipeHolder<>(wrappedId, wrapped));
-            }
-        } catch (Exception ignored) {}
-        return result;
-    }
-
-    private ItemStack getFdOutputContainer(Recipe<?> recipe) {
-        try {
-            Method m = recipe.getClass().getMethod("getOutputContainer");
-            return (ItemStack) m.invoke(recipe);
-        } catch (Exception e) {
-            return ItemStack.EMPTY;
-        }
+        return Ingredient.fromValues(Stream.of(fdKnives));
     }
 
     @Override
@@ -332,6 +210,14 @@ public class JEIPlugin implements IModPlugin {
                         ModJeiRecipeTypes.forChoppingboardMob());
             }
         }
+
+// 外部配方类别直接挂催化剂，避免复制数千条配方到本模组类别
+        reg.addRecipeCatalyst(new ItemStack(ModBlocks.DRYER.get()), RecipeTypes.CAMPFIRE_COOKING);
+        var jeiHelpers = reg.getJeiHelpers();
+        jeiHelpers.getRecipeType(ResourceLocation.fromNamespaceAndPath("farmersdelight", "cooking"))
+                .ifPresent(t -> reg.addRecipeCatalyst(new ItemStack(ModBlocks.POT.get()), t));
+        jeiHelpers.getRecipeType(ResourceLocation.fromNamespaceAndPath("farmersdelight", "cutting"))
+                .ifPresent(t -> reg.addRecipeCatalyst(new ItemStack(ModBlocks.CHOPPINGBOARD.get()), t));
     }
 
     @Override

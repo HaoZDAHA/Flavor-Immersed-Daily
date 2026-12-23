@@ -23,7 +23,6 @@ import net.minecraft.world.item.crafting.Ingredient;
 import net.minecraft.world.item.crafting.RecipeHolder;
 import net.minecraft.world.level.block.Block;
 
-import java.util.Arrays;
 import java.util.List;
 
 public class ChoppingboardRecipeCategory implements IRecipeCategory<RecipeHolder<CookingRecipe>> {
@@ -33,11 +32,11 @@ public class ChoppingboardRecipeCategory implements IRecipeCategory<RecipeHolder
     private final IDrawable icon;
     private final IDrawableAnimated arrow;
     private final Component title;
-    private final List<ItemStack> toolStacks;
+    private final Ingredient toolIngredient;
 
-    public ChoppingboardRecipeCategory(IGuiHelper helper, Block iconBlock, List<ItemStack> toolStacks) {
+    public ChoppingboardRecipeCategory(IGuiHelper helper, Block iconBlock, Ingredient toolIngredient) {
         this.recipeType = ModJeiRecipeTypes.forAppliance(ApplianceType.CHOPPINGBOARD);
-        this.toolStacks = toolStacks;
+        this.toolIngredient = toolIngredient;
 
         ResourceLocation bgLoc = ResourceLocation.fromNamespaceAndPath(
                 ExampleMod.MODID, "textures/gui/jei/cooking_background.png");
@@ -80,12 +79,12 @@ public class ChoppingboardRecipeCategory implements IRecipeCategory<RecipeHolder
 
         if (!ingredients.isEmpty()) {
             builder.addSlot(RecipeIngredientRole.INPUT, 11, 11)
-                    .addItemStacks(Arrays.asList(ingredients.get(0).getItems()));
+                    .addIngredients(ingredients.get(0));
         }
 
 // 刀具：本模组菜刀 + 农夫乐事刀具标签内的全部刀具（含附属模组）
-        if (!toolStacks.isEmpty()) {
-            builder.addSlot(RecipeIngredientRole.CATALYST, 11, 35).addItemStacks(toolStacks);
+        if (!toolIngredient.isEmpty()) {
+            builder.addSlot(RecipeIngredientRole.CATALYST, 11, 35).addIngredients(toolIngredient);
         } else {
             builder.addSlot(RecipeIngredientRole.CATALYST, 11, 35);
         }

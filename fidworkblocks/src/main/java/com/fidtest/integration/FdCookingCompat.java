@@ -14,6 +14,7 @@ import org.jetbrains.annotations.Nullable;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.ConcurrentHashMap;
 
 // 农夫乐事烹饪锅（farmersdelight:cooking）配方兼容工具。
 // 农夫乐事及其附属模组通过该配方类型注册烹饪锅配方，这里用反射读取，
@@ -25,11 +26,34 @@ public final class FdCookingCompat {
     public record Cooking(ResourceLocation id, List<Ingredient> ingredients, ItemStack result,
                           ItemStack container, int cookTime, float experience) {}
 
-    private static boolean checked = false;
+    private record CachedMethods(@Nullable Method getCookTime,
+                                 @Nullable Method getExperience,
+                                 @Nullable Method getOutputContainer) {}
+
+    private static final ConcurrentHashMap<Class<?>, CachedMethods> METHOD_CACHE = new ConcurrentHashMap<>();
+
+    private static volatile boolean checked = false;
     @Nullable
-    private static RecipeType<?> cookingType = null;
+    private static volatile RecipeType<?> cookingType = null;
 
     private FdCookingCompat() {}
+
+    private static CachedMethods getCachedMethods(Class<?> clazz) {
+        return METHOD_CACHE.computeIfAbsent(clazz, c -> new CachedMethods(
+                findNoArgMethod(c, "getCookTime"),
+                findNoArgMethod(c, "getExperience"),
+                findNoArgMethod(c, "getOutputContainer")
+        ));
+    }
+
+    @Nullable
+    private static Method findNoArgMethod(Class<?> clazz, String name) {
+        try {
+            return clazz.getMethod(name);
+        } catch (NoSuchMethodException | SecurityException ignored) {
+            return null;
+        }
+    }
 
 // 农夫乐事的烹饪锅配方类型 farmersdelight:cooking；未安装返回 null。
     @Nullable
@@ -61,29 +85,43 @@ public final class FdCookingCompat {
                     ItemStack out = recipe.getResultItem(registries);
                     if (out.isEmpty()) continue;
 
-                    int cookTime = 200;
-                    float experience = 0.0F;
-                    try {
-                        Method m = recipe.getClass().getMethod("getCookTime");
-                        cookTime = (int) m.invoke(recipe);
-                    } catch (Exception ignored) {}
-                    try {
-                        Method m = recipe.getClass().getMethod("getExperience");
-                        experience = (float) m.invoke(recipe);
-                    } catch (Exception ignored) {}
-
                     result.add(new Cooking(holder.id(), recipe.getIngredients(), out,
-                            readOutputContainer(recipe), cookTime, experience));
+                            readOutputContainer(recipe), readCookTime(recipe), readExperience(recipe)));
                 } catch (Exception ignored) {}
             }
         } catch (Exception ignored) {}
         return result;
     }
 
-// 读取配方的容器产物（getOutputContainer）；无则返回空栈。
-    private static ItemStack readOutputContainer(Recipe<?> recipe) {
+// 读取配方的烹饪耗时（getCookTime）；无则返回默认 200。
+    public static int readCookTime(Recipe<?> recipe) {
+        Method m = getCachedMethods(recipe.getClass()).getCookTime();
+        if (m == null) return 200;
         try {
-            Method m = recipe.getClass().getMethod("getOutputContainer");
+            Object value = m.invoke(recipe);
+            if (value instanceof Integer i) return i;
+            if (value instanceof Number n) return n.intValue();
+        } catch (Exception ignored) {}
+        return 200;
+    }
+
+// 读取配方的经验值（getExperience）；无则返回 0。
+    public static float readExperience(Recipe<?> recipe) {
+        Method m = getCachedMethods(recipe.getClass()).getExperience();
+        if (m == null) return 0.0F;
+        try {
+            Object value = m.invoke(recipe);
+            if (value instanceof Float f) return f;
+            if (value instanceof Number n) return n.floatValue();
+        } catch (Exception ignored) {}
+        return 0.0F;
+    }
+
+// 读取配方的容器产物（getOutputContainer）；无则返回空栈。
+    public static ItemStack readOutputContainer(Recipe<?> recipe) {
+        Method m = getCachedMethods(recipe.getClass()).getOutputContainer();
+        if (m == null) return ItemStack.EMPTY;
+        try {
             Object value = m.invoke(recipe);
             if (value instanceof ItemStack stack) {
                 return stack;

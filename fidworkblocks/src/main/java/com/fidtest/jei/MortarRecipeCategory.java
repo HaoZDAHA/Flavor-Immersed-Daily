@@ -22,7 +22,6 @@ import net.minecraft.world.item.crafting.Ingredient;
 import net.minecraft.world.item.crafting.RecipeHolder;
 import net.minecraft.world.level.block.Block;
 
-import java.util.Arrays;
 
 public class MortarRecipeCategory implements IRecipeCategory<RecipeHolder<CookingRecipe>> {
 
@@ -76,7 +75,7 @@ public class MortarRecipeCategory implements IRecipeCategory<RecipeHolder<Cookin
 
         if (!ingredients.isEmpty()) {
             builder.addSlot(RecipeIngredientRole.INPUT, 11, 20)
-                    .addItemStacks(Arrays.asList(ingredients.get(0).getItems()));
+                    .addIngredients(ingredients.get(0));
         }
 
         builder.addSlot(RecipeIngredientRole.OUTPUT, 81, 20)

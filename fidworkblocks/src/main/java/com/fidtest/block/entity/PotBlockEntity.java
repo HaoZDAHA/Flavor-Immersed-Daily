@@ -1,5 +1,6 @@
 package com.fidtest.block.entity;
 
+import com.fidtest.integration.FdCookingCompat;
 import com.fidtest.recipe.ApplianceType;
 import com.fidtest.recipe.CookingRecipe;
 import com.fidtest.recipe.CookingRecipeInput;
@@ -7,7 +8,6 @@ import com.fidtest.recipe.ModRecipeTypes;
 import com.fidtest.registration.ModBlockEntities;
 import com.fidtest.screen.CookingMenu;
 import net.minecraft.core.BlockPos;
-import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.entity.ExperienceOrb;
 import net.minecraft.world.entity.player.Inventory;
@@ -17,11 +17,11 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.crafting.Ingredient;
 import net.minecraft.world.item.crafting.Recipe;
 import net.minecraft.world.item.crafting.RecipeHolder;
+import net.minecraft.world.item.crafting.RecipeManager;
 import net.minecraft.world.item.crafting.RecipeType;
 import net.minecraft.world.level.block.state.BlockState;
 
 import javax.annotation.Nullable;
-import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -29,9 +29,17 @@ public class PotBlockEntity extends AbstractCookingBlockEntity {
 
     private static final int INGREDIENT_SLOTS = 6;
     private static final int CONTAINER_INPUT_SLOT = 6;
+    private static final int OUTPUT_SLOT = ApplianceType.POT.getOutputSlot();
+    private static final int CACHE_SLOT_COUNT = INGREDIENT_SLOTS + 2; // 槽 0-5（食材）+ 槽 6（容器）+ 输出槽
 
-    private static boolean fdChecked = false;
-    private static RecipeType<?> fdCookingType = null;
+    @Nullable
+    private RecipeHolder<CookingRecipe> potCachedRecipe;
+    private boolean potRecipeCacheValid = false;
+    private int potCachedHeatLevel = -1;
+    @Nullable
+    private RecipeManager potCachedRecipeManager = null;
+    @Nullable
+    private ItemStack[] potCachedSlots = null;
 
     public PotBlockEntity(BlockPos pos, BlockState blockState) {
         super(ModBlockEntities.POT.get(), pos, blockState, ApplianceType.POT);
@@ -43,57 +51,97 @@ public class PotBlockEntity extends AbstractCookingBlockEntity {
         return new CookingMenu(id, inv, this);
     }
 
-    @Nullable
-    private static RecipeType<?> getFdCookingType() {
-        if (!fdChecked) {
-            fdChecked = true;
-            try {
-                ResourceLocation id = ResourceLocation.fromNamespaceAndPath("farmersdelight", "cooking");
-                var type = net.minecraft.core.registries.BuiltInRegistries.RECIPE_TYPE.get(id);
-                if (type != null) {
-                    fdCookingType = type;
-                }
-            } catch (Exception ignored) {}
-        }
-        return fdCookingType;
+    @Override
+    protected void invalidateRecipeCache() {
+        super.invalidateRecipeCache();
+        potRecipeCacheValid = false;
+        potCachedRecipe = null;
+        potCachedHeatLevel = -1;
+        potCachedRecipeManager = null;
+        potCachedSlots = null;
     }
 
-    @SuppressWarnings("unchecked")
+    private boolean isPotCacheMatching(RecipeManager recipeManager) {
+        if (!potRecipeCacheValid || potCachedRecipeManager != recipeManager || potCachedHeatLevel != getHeatLevel()) {
+            return false;
+        }
+        if (potCachedSlots == null || potCachedSlots.length != CACHE_SLOT_COUNT) {
+            return false;
+        }
+        for (int i = 0; i < INGREDIENT_SLOTS; i++) {
+            if (!stacksMatch(potCachedSlots[i], getStackInSlot(i))) {
+                return false;
+            }
+        }
+        if (!stacksMatch(potCachedSlots[INGREDIENT_SLOTS], getStackInSlot(CONTAINER_INPUT_SLOT))) {
+            return false;
+        }
+        return stacksMatch(potCachedSlots[INGREDIENT_SLOTS + 1], getStackInSlot(OUTPUT_SLOT));
+    }
+
+    private void storePotCache(RecipeManager recipeManager, @Nullable RecipeHolder<CookingRecipe> recipe) {
+        if (potCachedSlots == null || potCachedSlots.length != CACHE_SLOT_COUNT) {
+            potCachedSlots = new ItemStack[CACHE_SLOT_COUNT];
+        }
+        for (int i = 0; i < INGREDIENT_SLOTS; i++) {
+            ItemStack s = getStackInSlot(i);
+            potCachedSlots[i] = s.isEmpty() ? ItemStack.EMPTY : s.copy();
+        }
+        ItemStack container = getStackInSlot(CONTAINER_INPUT_SLOT);
+        potCachedSlots[INGREDIENT_SLOTS] = container.isEmpty() ? ItemStack.EMPTY : container.copy();
+        ItemStack output = getStackInSlot(OUTPUT_SLOT);
+        potCachedSlots[INGREDIENT_SLOTS + 1] = output.isEmpty() ? ItemStack.EMPTY : output.copy();
+        potCachedRecipe = recipe;
+        potCachedHeatLevel = getHeatLevel();
+        potCachedRecipeManager = recipeManager;
+        potRecipeCacheValid = true;
+    }
+
     @Nullable
     @Override
     protected RecipeHolder<CookingRecipe> findMatchingRecipe() {
         if (getLevel() == null || getLevel().isClientSide) return null;
 
-        List<ItemStack> ingredientItems = new ArrayList<>();
+        RecipeManager recipeManager = ((ServerLevel) getLevel()).getRecipeManager();
+        if (isPotCacheMatching(recipeManager)) {
+            return potCachedRecipe;
+        }
+
+        List<ItemStack> ingredientItems = new ArrayList<>(INGREDIENT_SLOTS);
         for (int i = 0; i < INGREDIENT_SLOTS; i++) {
             ingredientItems.add(getStackInSlot(i));
         }
 
         CookingRecipeInput input = new CookingRecipeInput(ingredientItems);
-        if (input.isEmpty()) return null;
+        if (input.isEmpty()) {
+            storePotCache(recipeManager, null);
+            return null;
+        }
 
 // 1. 优先匹配自己的配方（只用槽 0-5）
         List<RecipeHolder<CookingRecipe>> ownRecipes =
-                ((ServerLevel) getLevel()).getRecipeManager()
-                        .getAllRecipesFor(ModRecipeTypes.COOKING.get());
+                recipeManager.getAllRecipesFor(ModRecipeTypes.COOKING.get());
 
         for (RecipeHolder<CookingRecipe> holder : ownRecipes) {
             CookingRecipe recipe = holder.value();
             String app = recipe.getAppliance();
             if (!app.isEmpty() && !app.equals("pot")) continue;
             if (recipe.matches(input, getLevel()) && canCook(recipe)) {
+                storePotCache(recipeManager, holder);
                 return holder;
             }
         }
 
 // 2. 回退匹配 FD 配方
-        return findFdRecipe(ingredientItems);
+        RecipeHolder<CookingRecipe> fdMatch = findFdRecipe(recipeManager, ingredientItems);
+        storePotCache(recipeManager, fdMatch);
+        return fdMatch;
     }
 
     @SuppressWarnings("unchecked")
     @Nullable
-    private RecipeHolder<CookingRecipe> findFdRecipe(List<ItemStack> ingredientItems) {
-        RecipeType<?> fdType = getFdCookingType();
+    private RecipeHolder<CookingRecipe> findFdRecipe(RecipeManager recipeManager, List<ItemStack> ingredientItems) {
+        RecipeType<?> fdType = FdCookingCompat.getCookingType();
         if (fdType == null) return null;
 
         List<ItemStack> nonEmpty = new ArrayList<>();
@@ -104,7 +152,7 @@ public class PotBlockEntity extends AbstractCookingBlockEntity {
 
         List<RecipeHolder<?>> fdRecipes;
         try {
-            fdRecipes = ((ServerLevel) getLevel()).getRecipeManager().getAllRecipesFor((RecipeType) fdType);
+            fdRecipes = recipeManager.getAllRecipesFor((RecipeType) fdType);
         } catch (Exception e) {
             return null;
         }
@@ -116,7 +164,7 @@ public class PotBlockEntity extends AbstractCookingBlockEntity {
                     continue;
                 }
 
-                ItemStack fdContainer = getFdOutputContainer(recipe);
+                ItemStack fdContainer = FdCookingCompat.readOutputContainer(recipe);
                 if (!fdContainer.isEmpty()) {
                     ItemStack ourContainer = getStackInSlot(CONTAINER_INPUT_SLOT);
                     if (ourContainer.isEmpty() || !ItemStack.isSameItem(ourContainer, fdContainer)) {
@@ -125,16 +173,8 @@ public class PotBlockEntity extends AbstractCookingBlockEntity {
                 }
 
                 ItemStack fdResult = recipe.getResultItem(getLevel().registryAccess());
-                int fdCookTime = 200;
-                try {
-                    Method cookTimeMethod = recipe.getClass().getMethod("getCookTime");
-                    fdCookTime = (int) cookTimeMethod.invoke(recipe);
-                } catch (Exception ignored) {}
-                float fdExp = 0;
-                try {
-                    Method expMethod = recipe.getClass().getMethod("getExperience");
-                    fdExp = (float) expMethod.invoke(recipe);
-                } catch (Exception ignored) {}
+                int fdCookTime = FdCookingCompat.readCookTime(recipe);
+                float fdExp = FdCookingCompat.readExperience(recipe);
 
                 CookingRecipe wrapped = new CookingRecipe(
                         "pot",
@@ -172,15 +212,6 @@ public class PotBlockEntity extends AbstractCookingBlockEntity {
         return remaining.isEmpty();
     }
 
-    private ItemStack getFdOutputContainer(Recipe<?> recipe) {
-        try {
-            Method m = recipe.getClass().getMethod("getOutputContainer");
-            return (ItemStack) m.invoke(recipe);
-        } catch (Exception e) {
-            return ItemStack.EMPTY;
-        }
-    }
-
     @Override
     protected void cookRecipe(CookingRecipe recipe) {
 // 先复制一份输入（含 NBT），供产物继承 filling——必须在消耗输入之前
@@ -208,9 +239,9 @@ public class PotBlockEntity extends AbstractCookingBlockEntity {
         }
 
         ItemStack result = recipe.getCookedResult(inputItems);
-        ItemStack outSlot = getStackInSlot(ApplianceType.POT.getOutputSlot());
+        ItemStack outSlot = getStackInSlot(OUTPUT_SLOT);
         if (outSlot.isEmpty()) {
-            setStackInSlot(ApplianceType.POT.getOutputSlot(), result);
+            setStackInSlot(OUTPUT_SLOT, result);
         } else {
             outSlot.grow(result.getCount());
         }
@@ -218,5 +249,6 @@ public class PotBlockEntity extends AbstractCookingBlockEntity {
         if (recipe.getExperience() > 0 && getLevel() != null && !getLevel().isClientSide) {
             ExperienceOrb.award((ServerLevel) getLevel(), getBlockPos().getCenter(), (int) recipe.getExperience());
         }
+        invalidateRecipeCache();
     }
 }
